@@ -406,7 +406,7 @@ def main(args):
             
         # Go!
         rdr = threading.Thread(target=reader, args=(idf, chunkTime, readerQ), kwargs={'core':0})
-        rdr.setDaemon(True)
+        rdr.daemon = True
         rdr.start()
         
         # Unpack - Previous data
