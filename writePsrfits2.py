@@ -19,11 +19,11 @@ from multiprocessing import cpu_count
 
 import psrfits_utils.psrfits_utils as pfu
 
-from lsl.reader.ldp import DRXFile
+from lsl.reader.ldp import DRXFile, DRX8File, LWADataFile
 from lsl.reader import errors
 import lsl.astro as astro
 import lsl.common.progress as progress
-from lsl.common.dp import fS
+from lsl.common.ndp import fS
 from lsl.statistics import kurtosis
 from lsl.misc import parser as aph
 
@@ -125,8 +125,10 @@ def main(args):
     nsblk = args.nsblk
     
     # Open
-    idf = DRXFile(args.filename)
-    
+    idf = LWADataFile(args.filename)
+    if not isinstance(idf, (DRXFile, DRX8File)):
+        raise RuntimeError(f"Expected a DRX or DRX8 file, not {idf}")
+        
     # Offset, if needed
     o = 0
     if args.skip != 0.0:
@@ -221,7 +223,7 @@ def main(args):
         pfo.hdr.obs_mode = "SEARCH"
         pfo.hdr.telescope = "LWA"
         pfo.hdr.frontend = "LWA"
-        pfo.hdr.backend = "DRX"
+        pfo.hdr.backend = "DRX" if isinstance(idf, DRXFile) else "DRX8"
         pfo.hdr.project_id = "Pulsar"
         pfo.hdr.ra_str = args.ra
         pfo.hdr.dec_str = args.dec
@@ -284,7 +286,7 @@ def main(args):
     
     # Go!
     rdr = threading.Thread(target=reader, args=(idf, chunkTime, readerQ), kwargs={'core':0})
-    rdr.setDaemon(True)
+    rdr.daemon = True
     rdr.start()
     
     # Main Loop
