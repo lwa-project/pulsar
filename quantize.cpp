@@ -77,7 +77,7 @@ PyObject *OptimizeDataLevels(PyObject *self, PyObject *args, PyObject *kwds) {
 	dims[0] = (npy_intp) nStand;
 	dims[1] = (npy_intp) nChan;
 	if( bscale != NULL && bscale != Py_None ) {
-		scaleF = (PyArrayObject*) PyArray_ContiguousFromObject(bzero, NPY_FLOAT32, 2, 2);
+		scaleF = (PyArrayObject*) PyArray_ContiguousFromObject(bscale, NPY_FLOAT32, 2, 2);
 		if(scaleF == NULL) {
 			PyErr_Format(PyExc_RuntimeError, "Cannot cast output bscale array to 2-D float32");
 			goto fail;
