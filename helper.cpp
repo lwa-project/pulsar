@@ -166,7 +166,7 @@ static PyObject *FastHistogram(PyObject *self, PyObject *args, PyObject *kwds) {
 	#ifdef _OPENMP
 		nThreads = omp_get_max_threads();
 		nSampsPerThread = nSamps / nThreads;
-		if( nSampsPerThread % nThreads != 0 ) {
+		if( nSamps % nThreads != 0 ) {
 			nSampsPerThread += 1;
 		}
 	#else
