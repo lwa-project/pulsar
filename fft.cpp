@@ -1,6 +1,7 @@
 #include "Python.h"
 #include <cmath>
 #include <complex>
+#include <algorithm>
 #include <fftw3.h>
 
 #ifdef _OPENMP
@@ -18,6 +19,10 @@
 #include "numpy/npy_math.h"
 
 #include "psr.hpp"
+
+#ifndef FFT_TILE_SIZE
+	#define FFT_TILE_SIZE 8
+#endif
 
 
 /*
@@ -41,69 +46,81 @@ void read_wisdom(char *filename, PyObject *m) {
 
 template<typename InType, typename OutType>
 void pulsar_engine(long nStand,
-									 long nSamps,
-									 long nFFT,
-									 int nChan,
-									 InType const* data,
-									 double const* window,
-									 OutType* fdomain) {
+				   long nSamps,
+				   long nFFT,
+				   int nChan,
+				   InType const* data,
+				   double const* window,
+				   OutType* fdomain) {
 	// Setup
-  long ij, i, j, k;
-	
-	Py_BEGIN_ALLOW_THREADS
+	long t, i, j0, j1, j, k;
+	long nTileFFT;
 	
 	// Create the FFTW plan
 	Complex32 *inP, *in;
-	inP = (Complex32*) fftwf_malloc(sizeof(Complex32) * nChan);
+	inP = (Complex32*) fftwf_malloc(FFT_TILE_SIZE * sizeof(Complex32) * nChan);
 	fftwf_plan p;
-	p = fftwf_plan_dft_1d(nChan,
-		                    reinterpret_cast<fftwf_complex*>(inP),
-												reinterpret_cast<fftwf_complex*>(inP),
-												FFTW_FORWARD, FFTW_ESTIMATE);
+	int n[] = {nChan,};
+	p = fftwf_plan_many_dft(1, n, FFT_TILE_SIZE, \
+                          reinterpret_cast<fftwf_complex*>(inP), NULL, 1, nChan, \
+                          reinterpret_cast<fftwf_complex*>(inP), NULL, 1, nChan, \
+                          FFTW_FORWARD, FFTW_ESTIMATE);
+	
+	Py_BEGIN_ALLOW_THREADS
 	
 	// FFT
 	long secStart;
+	nTileFFT = (nFFT + FFT_TILE_SIZE - 1) / FFT_TILE_SIZE;
 	
 	#ifdef _OPENMP
-		#pragma omp parallel default(shared) private(in, secStart, i, j, k)
+		#pragma omp parallel default(shared) private(in, secStart, i, j0, j1, j, k)
 	#endif
 	{
-		in = (Complex32*) fftwf_malloc(sizeof(Complex32) * nChan);
+		in = (Complex32*) fftwf_malloc(FFT_TILE_SIZE * sizeof(Complex32) * nChan);
 		
 		#ifdef _OPENMP
 			#pragma omp for schedule(OMP_SCHEDULER)
 		#endif
-		for(ij=0; ij<nStand*nFFT; ij++) {
-			i = ij / nFFT;
-			j = ij % nFFT;
+		for(t=0; t<nStand*nTileFFT; t++) {
+			i = t / nTileFFT;
+			j0 = (t % nTileFFT) * FFT_TILE_SIZE;
+			j1 = std::min(j0 + FFT_TILE_SIZE, nFFT);
 			
-			secStart = nSamps * i + nChan*j;
+			secStart = nSamps * i;
 			
-			for(k=0; k<nChan; k++) {
-				in[k]  = Complex32(*(data + 2*secStart + 2*k + 0), *(data + 2*secStart + 2*k + 1));
-				if( window != NULL ) {
-          in[k] *= *(window + k);
-        }
+			for(j=j0; j<j1; j++) {
+				for(k=0; k<nChan; k++) {
+					in[(j-j0)*nChan + k]  = Complex32(*(data + 2*secStart + 2*nChan*j + 2*k + 0), *(data + 2*secStart + 2*nChan*j + 2*k + 1));
+					if( window != NULL ) {
+	          			in[(j-j0)*nChan + k] *= *(window + k);
+	        		}
+				}
 			}
 			
 			fftwf_execute_dft(p,
-											  reinterpret_cast<fftwf_complex*>(in),
-												reinterpret_cast<fftwf_complex*>(in));
+							  reinterpret_cast<fftwf_complex*>(in),
+							  reinterpret_cast<fftwf_complex*>(in));
 			
 			for(k=0; k<nChan/2+nChan%2; k++) {
-				*(fdomain + nFFT*nChan*i + nFFT*(k + nChan/2) + j) = in[k] / (float) sqrt(nChan);
+				for(j=j0; j<j1; j++) {
+					*(fdomain + nFFT*nChan*i + nFFT*(k + nChan/2) + j) = in[(j-j0)*nChan + k] / (float) sqrt(nChan);
+				}
 			}
 			for(k=nChan/2+nChan%2; k<nChan; k++) {
-				*(fdomain + nFFT*nChan*i + nFFT*(k - nChan/2 - nChan%2) + j) = in[k] / (float) sqrt(nChan);
+				for(j=j0; j<j1; j++) {
+					*(fdomain + nFFT*nChan*i + nFFT*(k - nChan/2 - nChan%2) + j) = in[(j-j0)*nChan + k] / (float) sqrt(nChan);
+				}
 			}
 		}
 		
 		fftwf_free(in);
 	}
+	
+	Py_END_ALLOW_THREADS
+	
 	fftwf_destroy_plan(p);
 	fftwf_free(inP);
 	
-	Py_END_ALLOW_THREADS
 }
 
 PyObject *PulsarEngineRaw(PyObject *self, PyObject *args, PyObject *kwds) {
@@ -140,7 +157,7 @@ PyObject *PulsarEngineRaw(PyObject *self, PyObject *args, PyObject *kwds) {
 		dataF = (PyArrayObject *) PyArray_ContiguousFromObject(signalsF, NPY_COMPLEX64, 3, 3);
 		if(dataF == NULL) {
 			PyErr_Format(PyExc_RuntimeError, "Cannot cast output signalsF array to 3-D complex64");
-		  goto fail;
+			goto fail;
 		}
 		if(PyArray_DIM(dataF, 0) != dims[0]) {
 			PyErr_Format(PyExc_RuntimeError, "signalsF has an unexpected number of stands");
@@ -249,33 +266,25 @@ PyObject *PulsarEngineRawWindow(PyObject *self, PyObject *args, PyObject *kwds) 
 		dataF = (PyArrayObject *) PyArray_ContiguousFromObject(signalsF, NPY_COMPLEX64, 3, 3);
 		if(dataF == NULL) {
 			PyErr_Format(PyExc_RuntimeError, "Cannot cast output signalsF array to 3-D complex64");
-			Py_XDECREF(data);
-			return NULL;
+			goto fail;
 		}
 		if(PyArray_DIM(dataF, 0) != dims[0]) {
 			PyErr_Format(PyExc_RuntimeError, "signalsF has an unexpected number of stands");
-			Py_XDECREF(data);
-			Py_XDECREF(dataF);
-			return NULL;
+			goto fail;
 		}
 		if(PyArray_DIM(dataF, 1) != dims[1]) {
 			PyErr_Format(PyExc_RuntimeError, "signalsF has an unexpected number of channels");
-			Py_XDECREF(data);
-			Py_XDECREF(dataF);
-			return NULL;
+			goto fail;
 		}
 		if(PyArray_DIM(dataF, 2) != dims[2]) {
 			PyErr_Format(PyExc_RuntimeError, "signalsF has an unexpected number of FFT windows");
-			Py_XDECREF(data);
-			Py_XDECREF(dataF);
-			return NULL;
+			goto fail;
 		}
 	} else {
 		dataF = (PyArrayObject*) PyArray_EMPTY(3, dims, NPY_COMPLEX64, 0);
 		if(dataF == NULL) {
 			PyErr_Format(PyExc_MemoryError, "Cannot create output array");
-			Py_XDECREF(data);
-			return NULL;
+			goto fail;
 		}
 	}
 	
@@ -351,7 +360,7 @@ PyObject *PhaseRotator(PyObject *self, PyObject *args, PyObject *kwds) {
 		PyErr_Format(PyExc_RuntimeError, "Cannot cast input f1 array to 1-D double");
 		goto fail;
 	}
-	if( freq1 == NULL ) {
+	if( freq2 == NULL ) {
 		PyErr_Format(PyExc_RuntimeError, "Cannot cast input f2 array to 1-D double");
 		goto fail;
 	}
@@ -381,26 +390,19 @@ PyObject *PhaseRotator(PyObject *self, PyObject *args, PyObject *kwds) {
 		dataF = (PyArrayObject *) PyArray_ContiguousFromObject(signalsF, NPY_COMPLEX64, 3, 3);
 		if(dataF == NULL) {
 			PyErr_Format(PyExc_RuntimeError, "Cannot cast output signalsF array to 3-D complex64");
-			Py_XDECREF(data);
-			return NULL;
+			goto fail;
 		}
 		if(PyArray_DIM(dataF, 0) != dims[0]) {
 			PyErr_Format(PyExc_RuntimeError, "signalsF has an unexpected number of stands");
-			Py_XDECREF(data);
-			Py_XDECREF(dataF);
-			return NULL;
+			goto fail;
 		}
 		if(PyArray_DIM(dataF, 1) != dims[1]) {
 			PyErr_Format(PyExc_RuntimeError, "signalsF has an unexpected number of channels");
-			Py_XDECREF(data);
-			Py_XDECREF(dataF);
-			return NULL;
+			goto fail;
 		}
 		if(PyArray_DIM(dataF, 2) != dims[2]) {
 			PyErr_Format(PyExc_RuntimeError, "signalsF has an unexpected number of FFT windows");
-			Py_XDECREF(data);
-			Py_XDECREF(dataF);
-			return NULL;
+			goto fail;
 		}
 	} else {
 		dataF = (PyArrayObject*) PyArray_ZEROS(3, dims, NPY_COMPLEX64, 0);
@@ -415,6 +417,7 @@ PyObject *PhaseRotator(PyObject *self, PyObject *args, PyObject *kwds) {
 	// Go!
 	long secStart;
 	double tempF;
+	Complex64 rot;
 	Complex32 const *a;
 	Complex32 *d;
 	double const *b, *c;
@@ -424,7 +427,7 @@ PyObject *PhaseRotator(PyObject *self, PyObject *args, PyObject *kwds) {
 	d = (Complex32 *) PyArray_DATA(dataF);
 	
 	#ifdef _OPENMP
-		#pragma omp parallel default(shared) private(secStart, i, j, k, tempF)
+		#pragma omp parallel default(shared) private(secStart, i, j, k, rot, tempF)
 	#endif
 	{
 		#ifdef _OPENMP
@@ -441,8 +444,9 @@ PyObject *PhaseRotator(PyObject *self, PyObject *args, PyObject *kwds) {
 				tempF = *(c + j);
 			}
 			
+			rot = exp(TPI*tempF*delay);
 			for(k=0; k<nFFT; k++) {
-				*(d + secStart + k) = Complex64(*(a + secStart + k)) * exp(TPI*tempF*delay);
+				*(d + secStart + k) = fcm(Complex64(*(a + secStart + k)), rot);
 			}
 		}
 	}
