@@ -7,15 +7,6 @@
 #include <fftw3.h>
 #include <pthread.h>
 
-#ifdef _OPENMP
-	#include <omp.h>
-	
-	// OpenMP scheduling method
-	#ifndef OMP_SCHEDULER
-	#define OMP_SCHEDULER guided, 16
-	#endif
-#endif
-
 #define PY_ARRAY_UNIQUE_SYMBOL psr_ARRAY_API
 #include "numpy/arrayobject.h"
 #include "numpy/npy_math.h"

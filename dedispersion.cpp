@@ -1,6 +1,7 @@
 #include "Python.h"
 #include <cmath>
 #include <complex>
+#include <map>
 #include <fftw3.h>
 
 #ifdef _OPENMP
@@ -90,6 +91,7 @@ PyObject *MultiChannelCD(PyObject *self, PyObject *args, PyObject *kwds) {
 	double sRate, DM;
 	
 	long i, j, k, l, nStand, nChan, nFFT;
+	std::map<long,fftwf_plan> ForwardPlanCache, BackwardPlanCache;
 	
 	char const* kwlist[] = {"rawSpectra", "freq1", "freq2", "sampleRate", "DM", "prevRawSpectra", "nextRawSpectra", "outRawSpectra", NULL};
 	if(!PyArg_ParseTupleAndKeywords(args, kwds, "OOOddOO|O", const_cast<char **>(kwlist), &drxData, &spectraFreq1, &spectraFreq2, &sRate, &DM, &prevData, &nextData, &drxDataF)) {
@@ -195,8 +197,6 @@ PyObject *MultiChannelCD(PyObject *self, PyObject *args, PyObject *kwds) {
 		}
 	}
 	
-	Py_BEGIN_ALLOW_THREADS
-	
 	// Get access to the frequency information
 	double *cf1, *cf2;
 	cf1 = (double *) PyArray_DATA(freq1);
@@ -204,10 +204,6 @@ PyObject *MultiChannelCD(PyObject *self, PyObject *args, PyObject *kwds) {
 	
 	// Create the FFTW plans
 	long N;
-	Complex32 *inP;
-	fftwf_plan *plansF, *plansB;
-	plansF = (fftwf_plan *) malloc(nStand/2*nChan*sizeof(fftwf_plan));
-	plansB = (fftwf_plan *) malloc(nStand/2*nChan*sizeof(fftwf_plan));
 	for(j=0; j<nChan; j++) {
 		for(i=0; i<nStand; i+=2) {
 			//Compute the number of FFT channels to use
@@ -217,18 +213,26 @@ PyObject *MultiChannelCD(PyObject *self, PyObject *args, PyObject *kwds) {
 				N = getCoherentSampleSize(*(cf2 + j), sRate, DM);
 			}
 			
-			inP = (Complex32 *) fftwf_malloc(N*sizeof(Complex32));
-			*(plansF + i/2*nChan + j) = fftwf_plan_dft_1d(N,
-																										reinterpret_cast<fftwf_complex*>(inP),
-																										reinterpret_cast<fftwf_complex*>(inP),
-																										FFTW_FORWARD, FFTW_ESTIMATE);
-			*(plansB + i/2*nChan + j) = fftwf_plan_dft_1d(N,
-																										reinterpret_cast<fftwf_complex*>(inP),
-																										reinterpret_cast<fftwf_complex*>(inP),
-																										FFTW_BACKWARD, FFTW_ESTIMATE);
-			fftwf_free(inP);
+			if( (ForwardPlanCache.count(N) == 0) || (BackwardPlanCache.count(N) == 0) ) {
+				Complex32 *inP = (Complex32 *) fftwf_malloc(N*sizeof(Complex32));
+				
+				fftwf_plan planF = fftwf_plan_dft_1d(N,
+													reinterpret_cast<fftwf_complex*>(inP),
+													reinterpret_cast<fftwf_complex*>(inP),
+													FFTW_FORWARD, FFTW_ESTIMATE);
+				fftwf_plan planB = fftwf_plan_dft_1d(N,
+													reinterpret_cast<fftwf_complex*>(inP),
+													reinterpret_cast<fftwf_complex*>(inP),
+													FFTW_BACKWARD, FFTW_ESTIMATE);
+				ForwardPlanCache[N] = planF;
+				BackwardPlanCache[N] = planB;
+				
+				fftwf_free(inP);
+			}
 		}
 	}
+	
+	Py_BEGIN_ALLOW_THREADS
 	
 	// Go!
 	long nSets, start, stop, secStartX, secStartY;
@@ -321,26 +325,28 @@ PyObject *MultiChannelCD(PyObject *self, PyObject *args, PyObject *kwds) {
 					}
 					
 					// Forward FFT
-					fftwf_execute_dft(*(plansF + i/2*nChan + j),
-														reinterpret_cast<fftwf_complex*>(inX),
-														reinterpret_cast<fftwf_complex*>(inX));
-					fftwf_execute_dft(*(plansF + i/2*nChan + j),
-													  reinterpret_cast<fftwf_complex*>(inY),
-														reinterpret_cast<fftwf_complex*>(inY));
+					auto itF = ForwardPlanCache.find(N);
+					fftwf_execute_dft(itF->second,
+									  reinterpret_cast<fftwf_complex*>(inX),
+									  reinterpret_cast<fftwf_complex*>(inX));
+					fftwf_execute_dft(itF->second,
+									  reinterpret_cast<fftwf_complex*>(inY),
+									  reinterpret_cast<fftwf_complex*>(inY));
 					
 					// Chirp
 					for(k=0; k<N; k++) {
-						inX[k] *= *(chirp + k) / (float) N;
-						inY[k] *= *(chirp + k) / (float) N;
+						inX[k] = fcm(inX[k], *(chirp + k)) / (float) N;
+						inY[k] = fcm(inY[k], *(chirp + k)) / (float) N;
 					}
 					
 					// Backward FFT
-					fftwf_execute_dft(*(plansB + i/2*nChan + j),
-					                  reinterpret_cast<fftwf_complex*>(inX),
-														reinterpret_cast<fftwf_complex*>(inX));
-					fftwf_execute_dft(*(plansB + i/2*nChan + j),
-													  reinterpret_cast<fftwf_complex*>(inY),
-														reinterpret_cast<fftwf_complex*>(inY));
+					auto itB = BackwardPlanCache.find(N);
+					fftwf_execute_dft(itB->second,
+									  reinterpret_cast<fftwf_complex*>(inX),
+									  reinterpret_cast<fftwf_complex*>(inX));
+					fftwf_execute_dft(itB->second,
+									  reinterpret_cast<fftwf_complex*>(inY),
+									  reinterpret_cast<fftwf_complex*>(inY));
 					
 					// Save
 					start = N/2*l;
@@ -368,17 +374,15 @@ PyObject *MultiChannelCD(PyObject *self, PyObject *args, PyObject *kwds) {
 		}
 	}
 	
-	// Cleanup
-	for(j=0; j<nChan; j++) {
-		for(i=0; i<nStand; i+=2) {
-			fftwf_destroy_plan(*(plansF + i/2*nChan + j));
-			fftwf_destroy_plan(*(plansB + i/2*nChan + j));
-		}
-	}
-	free(plansF);
-	free(plansB);
-	
 	Py_END_ALLOW_THREADS
+	
+	// Cleanup
+	for(auto itF=ForwardPlanCache.begin(); itF!=ForwardPlanCache.end(); ++itF) {
+		fftwf_destroy_plan(itF->second);
+	}
+	for(auto itB=BackwardPlanCache.begin(); itB!=BackwardPlanCache.end(); ++itB) {
+		fftwf_destroy_plan(itB->second);
+	}
 	
 	drxDataF = Py_BuildValue("O", PyArray_Return(dataF));
 	
