@@ -17,6 +17,7 @@ from astropy.time import Time as AstroTime
 import psrfits_utils.psrfits_utils as pfu
 
 import lsl.astro as astro
+from lsl.reader.base import FrameTimestamp
 import lsl.common.progress as progress
 from lsl.statistics import robust, kurtosis
 from lsl.misc import parser as aph
@@ -263,7 +264,11 @@ def main(args):
         pfo.hdr.poln_type = "LIN"
         pfo.hdr.poln_order = polNames
         pfo.hdr.date_obs = str(beginTime.strftime("%Y-%m-%dT%H:%M:%S"))     
-        pfo.hdr.MJD_epoch = pfu.get_ld(mjd)
+        try:
+            pfu.set_MJD_epoch(pfo, *FrameTimestamp.from_astropy(beginATime.utc).pulsar_mjd)
+        except AttributeError:
+            # Older psrfits_utils without set_MJD_epoch
+            pfo.hdr.MJD_epoch = pfu.get_ld(mjd)
         
         ## Setup the subintegration structure
         pfo.sub.tsubint = pfo.hdr.dt*pfo.hdr.nsblk
