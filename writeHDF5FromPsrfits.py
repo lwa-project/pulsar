@@ -19,6 +19,7 @@ from astropy.io import fits as astrofits
 import data as hdfData
 
 import lsl.astro as astro
+from lsl.reader.base import FrameTimestamp
 import lsl.common.progress as progress
 from lsl.misc import parser as aph
 
@@ -111,8 +112,8 @@ def main(args):
             nChunksOld = nChunks
             
         ## Pre-process the start time
-        tStartI = int(tStart.unix)
-        tStartF = tStart.unix - tStartI
+        tStartFT = FrameTimestamp.from_astropy(tStart)
+        tStartI, tStartF = tStartFT[0], tStartFT[1]
         
         ## Convert the skip and duration values to subblocks
         skip = int(round(args.skip / tSubs))
