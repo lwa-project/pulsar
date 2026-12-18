@@ -30,7 +30,7 @@ make
 ## psrfits_utils
 ```
 git clone https://github.com/lwa-project/psrfits_utils.git
-git checkout 2d8b76549fcddfd82378521d7f24e2646836e364
+git checkout 506b221e450b266021acf8c9ff86eb0adf2e415f
 ./prepare
 ./configure --with-python-sys-prefix
 make
