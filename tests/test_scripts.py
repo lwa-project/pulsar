@@ -2,19 +2,11 @@
 Unit tests for the various pulsar scripts.
 """
 
-# Python2 compatibility
-from __future__ import print_function, division, absolute_import
-try:
-    range = xrange
-except NameError:
-    pass
-    
 import unittest
 import glob
 import sys
-import imp
-import re
 import os
+import json
 
 currentDir = os.path.abspath(os.getcwd())
 if os.path.exists(os.path.join(currentDir, 'test_scripts.py')):
@@ -24,143 +16,60 @@ else:
     
 run_scripts_tests = False
 try:
-    from pylint import epylint as lint
+    from io import StringIO
+    from pylint.lint import Run
+    from pylint.reporters.json_reporter import JSONReporter
     if MODULE_BUILD is not None:
         run_scripts_tests = True
+        
+        # Pre-seed data.py
+        os.system("%s ../data.py" % sys.executable)
 except ImportError:
     pass
 
 
-__version__  = "0.1"
+__version__  = "0.2"
 __author__   = "Jayce Dowell"
 
 
-_LINT_RE = re.compile('(?P<module>.*?)\:(?P<line>\d+)\: (error )?[\[\(](?P<type>.*?)[\]\)] (?P<info>.*)')
-
-
-_SAFE_TO_IGNORE = ["Possible",
-                   "Module 'numpy",
-                   "Module 'ephem",
-                   "Module 'wx",
-                   "Unable to import 'wx",
-                   "Module 'infodata",
-                   "Unable to import 'infodata",
-                   "Module 'residuals",
-                   "Unable to import 'residuals",
-                   "No name 'erf' in module 'scipy.special'",
-                   "Instance of 'HDUList' has no 'header' member",
-                   "Instance of 'HDUList' has no 'data' member",
-                   "Instance of 'Group' has no 'shape' member",
-                   "Undefined variable 'BindToCore",
-                   "Undefined variable 'BindOpenMPToCores",
-                   "Undefined variable 'PulsarEngineRaw",
-                   "Undefined variable 'PulsarEngineRawWindow",
-                   "Undefined variable 'PhaseRotator",
-                   "Undefined variable 'ComputeSKMask",
-                   "Undefined variable 'ComputePseudoSKMask",
-                   "Undefined variable 'MultiChannelCD",
-                   "Undefined variable 'CombineToIntensity",
-                   "Undefined variable 'CombineToLinear",
-                   "Undefined variable 'CombineToCircular",
-                   "Undefined variable 'CombineToStokes",
-                   "Undefined variable 'OptimizeDataLevels8Bit",
-                   "Undefined variable 'OptimizeDataLevels4Bit",
-                   "Undefined variable 'useWisdom",
-                   "Class 'int' has no 'from_bytes' member",
-                   "Module 'astropy.units' has no 'hourangle' member",
-                   "Module 'astropy.units' has no 'degree' member"]
-
-
-def _get_context(filename, line, before=0, after=0):
-    to_save = range(line-1-before, line-1+after+1)
-    context = []
-    with open(filename, 'r') as fh:
-        i = 0
-        for line in fh:
-            if i in to_save:
-                context.append(line)
-            i += 1
-    return context
+_PYLINT_IGNORES = [('no-member',    "Instance of 'HDUList'"),
+                   ('no-member',    "Instance of 'Group' has no"),
+                   ('no-member',    "Module 'wx' has no"),
+                   ('no-member',    "Module 'wx.html' has no"),
+                   ('no-member',    "Module 'astropy.units' has no"),
+                   ('import-error', "Unable to import 'presto")]
 
 
 @unittest.skipUnless(run_scripts_tests, "requires the 'pylint' module")
 class scripts_tests(unittest.TestCase):
-    """A unittest.TestCase collection of unit tests for the pulsar scripts."""
+    """A unittest.TestCase collection of unit tests for the LSL scripts."""
     
-    pass     
-
-
-def _test_generator(script):
-    """
-    Function to build a test method for each script that is provided.  
-    Returns a function that is suitable as a method inside a unittest.TestCase
-    class
-    """
-    
-    def test(self):
-        out, err = lint.py_run("%s -E --extension-pkg-whitelist=numpy,ephem,lsl --init-hook='import sys; sys.path=[%s]; sys.path.insert(0, \"%s\")'" % (script, ",".join(['"%s"' % p for p in sys.path]), os.path.dirname(MODULE_BUILD)), return_std=True)
-        out_lines = out.read().split('\n')
-        err_lines = err.read().split('\n')
-        out.close()
-        err.close()
+    def test_scripts(self):
+        """Static analysis of the pulsar scripts."""
         
-        for line in out_lines:
-            ignore = False
-            for phrase in _SAFE_TO_IGNORE:
-                if line.find(phrase) != -1:
-                    ignore = True
-                    break
-            if ignore:
-                continue
+        _SCRIPTS = glob.glob(os.path.join(MODULE_BUILD, '*.py'))
+        _SCRIPTS = list(filter(lambda x: x.find('setup.py') == -1, _SCRIPTS))
+        _SCRIPTS.sort()
+        for script in _SCRIPTS:
+            name = script.rsplit('scripts'+os.path.sep)[-1]
+            with self.subTest(script=name):
+                pylint_output = StringIO()
+                reporter = JSONReporter(pylint_output)
+                pylint_args = [script, "-E", "--extension-pkg-allow-list=_psr,scipy.special", "--init-hook='import sys; sys.path=[%s]; sys.path.insert(0, \"%s\")'" % (",".join(['"%s"' % p for p in sys.path]), MODULE_BUILD)]
+                Run(pylint_args, reporter=reporter, exit=False)
+                results = json.loads(pylint_output.getvalue())
                 
-            mtch = _LINT_RE.match(line)
-            if mtch is not None:
-                line_no, type, info = mtch.group('line'), mtch.group('type'), mtch.group('info')
-                ignore = False
-                if line.find('before assignment') != -1:
-                    context = _get_context(script, int(line_no), before=20, after=20)
-                    loc = context[20]
-                    level = len(loc) - len(loc.lstrip()) - 4
-                    if loc.strip().rstrip() == 'rawSpectraDedispersed)':
-                        ## This is fragile on purpose
-                        loc = context[20-4]
-                        level = len(loc) - len(loc.lstrip()) - 4
-                    found_try = None
-                    for i in range(1, 20):
-                        if context[20-i][level:level+3] == 'try':
-                            found_try = i
-                            break
-                    found_except = None
-                    for i in range(0, 20):
-                        if context[20+i][level:level+6] == 'except':
-                            found_except = i
-                            break
-                    if found_try is not None and found_except is not None:
-                        if context[20+found_except].find('NameError') != -1:
-                            ignore = True
-                if ignore:
-                    continue
-                    
-                self.assertEqual(type, None, "%s:%s - %s" % (os.path.basename(script), line_no, info))
-    return test
-
-
-if run_scripts_tests:
-    _SCRIPTS = glob.glob(os.path.join(MODULE_BUILD, '*.py'))
-    for depth in range(1, 3):
-        path = [MODULE_BUILD, '..']
-        path.extend(['*',]*depth)
-        path.append('*.py')
-        _SCRIPTS.extend(glob.glob(os.path.join(*path)))
-    _SCRIPTS = list(filter(lambda x: x.find('test_scripts.py') == -1, _SCRIPTS))
-    _SCRIPTS = list(filter(lambda x: x.find('psrfits_utils') == -1, _SCRIPTS))
-    _SCRIPTS.sort()
-    for script in _SCRIPTS:
-        test = _test_generator(script)
-        name = 'test_%s' % os.path.splitext(os.path.basename(script))[0]
-        doc = """Static analysis of the '%s' script.""" % os.path.basename(script)
-        setattr(test, '__doc__', doc)
-        setattr(scripts_tests, name, test)
+                for i,entry in enumerate(results):
+                    with self.subTest(error_number=i+1):
+                        false_positive = False
+                        for isym,imesg in _PYLINT_IGNORES:
+                            if entry['symbol'] == isym and entry['message'].startswith(imesg):
+                                false_positive = True
+                                break
+                        if false_positive:
+                            continue
+                            
+                        self.assertTrue(False, f"{entry['path']}:{entry['line']} - {entry['symbol']} - {entry['message']}")
 
 
 class scripts_test_suite(unittest.TestSuite):

@@ -2,19 +2,13 @@
 Unit tests for the a small DR spectrometer file.
 """
 
-# Python2 compatibility
-from __future__ import print_function, division, absolute_import
-try:
-    range = xrange
-except NameError:
-    pass
-    
 import unittest
 import os
 import re
+import sys
 import glob
-import numpy
 import subprocess
+from urllib.request import Request, urlopen
 
 
 _URL = 'https://lda10g.alliance.unm.edu/tutorial/B0329+54/056770_000044687'
@@ -39,10 +33,19 @@ class pulsar_drspec_tests(unittest.TestCase):
         
         # Raw data
         if not os.path.exists(_FILENAME):
-            subprocess.check_call(['curl', _URL, 
-                                   '--range', '0-%i' % (int(_SIZE_MB)*1024*1024), 
-                                   '-o', _FILENAME, '--create-dirs'])
+            os.makedirs(os.path.dirname(_FILENAME), exist_ok=True)
             
+            req = Request(_URL)
+            req.add_header("Range", f"bytes=0-{_SIZE_MB*1024*1024}")
+            with open(_FILENAME, 'wb') as fh:
+                with urlopen(req) as uh:
+                    while True:
+                        data = uh.read(16*1024*1024)
+                        if data:
+                            fh.write(data)
+                        else:
+                            break
+                            
     def tearDown(self):
         for filename in glob.glob('*.fits'):
             try:
@@ -65,7 +68,7 @@ def _test_generator(script):
     def test(self):
         with open('script.log', 'w') as logfile:
             try:
-                cmd = ['python',]
+                cmd = [sys.executable,]
                 cmd.extend(script.split())
                 cmd.append(_FILENAME)
                 status = subprocess.check_call(cmd, stdout=logfile)

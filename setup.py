@@ -115,6 +115,7 @@ fftwFlags, fftwLibs = get_fftw()
 coreExtraFlags = openmpFlags
 coreExtraFlags.extend(fftwFlags)
 coreExtraFlags.append('-DNPY_NO_DEPRECATED_API=NPY_1_7_API_VERSION')
+coreExtraFlags.append('-O3')
 coreExtraLibs = openmpLibs
 coreExtraLibs.extend(fftwLibs)
 

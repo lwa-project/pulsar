@@ -1,11 +1,8 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 """
 Given a DRX file, create two interleaved DRX (DRXI) files, one for each tuning
 """
-
-# Python2 compatibility
-from __future__ import print_function, division
 
 import os
 import sys
@@ -19,7 +16,7 @@ from lsl.reader.ldp import DRXFile
 from lsl.reader import drx, errors, buffer
 from lsl import astro
 from lsl.common import progress
-from lsl.common.dp import fS
+from lsl.common.ndp import fS
 from lsl.misc import parser as aph
 
 
@@ -155,7 +152,7 @@ class RawDRXFrameBuffer(buffer.FrameBufferBase):
         fillFrame[4] = (beam & 7) | ((tune & 7) << 3) | ((pol & 1) << 7)
         
         # Zero the data for the fill packet
-        fillFrame[32:] = '\x00'*4096
+        fillFrame[32:] = [0,]*4096
         
         return fillFrame
 
@@ -189,12 +186,12 @@ def main(args):
     beam = idf.get_info('beam')
     
     # File summary
-    print("Input Filename: %s" % args.filename)
-    print("Date of First Frame: %s (MJD=%f)" % (str(beginDate),mjd))
-    print("Tune/Pols: %i" % tunepol)
-    print("Tunings: %.1f Hz, %.1f Hz" % (central_freq1, central_freq2))
-    print("Sample Rate: %i Hz" % srate)
-    print("Frames: %i (%.3f s)" % (nFramesFile, 4096.0*nFramesFile / srate / tunepol))
+    print(f"Input Filename: {args.filename}")
+    print(f"Date of First Frame: {beginDate} (MJD={mjd:f})")
+    print(f"Tune/Pols: {tunepol}")
+    print(f"Tunings: {central_freq1:.1f} Hz, {central_freq2:.1f} Hz")
+    print(f"Sample Rate: {srate} Hz")
+    print(f"Frames: {nFramesFile} ({4096.0*nFramesFile / srate / tunepol:.3f} s)")
     
     if args.count > 0:
         nCaptures = int(args.count * srate / 4096)
@@ -203,20 +200,20 @@ def main(args):
         args.count = nCaptures * 4096 / srate
     nSkip = int(args.offset * srate / 4096 )
     
-    print("Seconds to Skip:  %.2f (%i captures)" % (args.offset, nSkip))
-    print("Seconds to Split: %.2f (%i captures)" % (args.count, nCaptures))
+    print(f"Seconds to Skip:  {args.offset:.2f} ({nSkip} captures)")
+    print(f"Seconds to Split: {args.count:.2f} ({nCaptures} captures)")
     
     outname = os.path.basename(args.filename)
     outname = os.path.splitext(outname)[0]
-    print("Writing %.2f s to file '%s_b%it[12].dat'" % (nCaptures*4096/srate, outname, beam))
+    print(f"Writing {nCaptures*4096/srate:.2f} s to file '{outname}_b{beam}t[12].dat'")
     
     # Ready the internal interface for file access
     fh = idf.fh
         
     # Ready the output files - one for each tune/pol
     fhOut = []
-    fhOut.append( open("%s_b%it1.dat" % (outname, beam), 'wb') )
-    fhOut.append( open("%s_b%it2.dat" % (outname, beam), 'wb') )
+    fhOut.append( open(f"{outname}_b{beam}t1.dat", 'wb') )
+    fhOut.append( open(f"{outname}_b{beam}t2.dat", 'wb') )
     
     pb = progress.ProgressBarPlus(max=nCaptures)
     
@@ -255,8 +252,8 @@ def main(args):
         else:
             # Otherwise, make sure we are on track
             try:
-                timetag = timetag - tNomX # T_NOM has been subtracted from ttLast
-                if timetag != ttLast + ttSkip:
+                timetag = timetag - tNomX # T_NOM has been subtracted from ttLast # pylint: disable=used-before-assignment
+                if timetag != ttLast + ttSkip:      # pylint: disable=used-before-assignment
                     missing = (timetag - ttLast - ttSkip) / float(ttSkip)
                     if int(missing) == missing and missing < 50:
                         ## This is kind of black magic down here
@@ -264,7 +261,7 @@ def main(args):
                             m = ttLast + ttSkip*(m+1) + tNomX   # T_NOM has been subtracted from ttLast
                             baseframe = copy.deepcopy(rFrames[0])
                             baseframe[14:24] = struct.pack('>HQ', struct.unpack('>HQ', baseframe[14:24])[0], m)
-                            baseframe[32:] = '\x00'*4096
+                            baseframe[32:] = [0,]*4096
                             buffer.append(baseframe)
             except NameError:
                 pass
@@ -294,9 +291,9 @@ def main(args):
             ## Check for timetag problems
             if tuning == 1:
                 try:
-                    ttDiff = timetag - ttLast
+                    ttDiff = timetag - ttLast       # pylint: disable=used-before-assignment
                     if ttDiff != ttSkip:
-                        raise RuntimeError("timetag skip at %i, %i != %i (%.1f frames)" % (c, ttDiff, ttSkip, 1.0*ttDiff/ttSkip))
+                        raise RuntimeError(f"timetag skip at {c}, {ttDiff} != {ttSkip} ({1.0*ttDiff/ttSkip:.1f} frames)")
                 except NameError:
                     pass
                 ttLast = timetag
@@ -350,7 +347,7 @@ def main(args):
                     try:
                         ttDiff = timetag - ttLast
                         if ttDiff != ttSkip:
-                            raise RuntimeError("timetag skip at %i, %i != %i (%.1f frames)" % (c, ttDiff, ttSkip, 1.0*ttDiff/ttSkip))
+                            raise RuntimeError(f"timetag skip at {c}, {ttDiff} != {ttSkip} ({1.0*ttDiff/ttSkip:.1f} frames)")
                     except NameError:
                         pass
                     ttLast = timetag

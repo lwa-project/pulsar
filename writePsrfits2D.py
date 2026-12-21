@@ -1,16 +1,9 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 """
 Given a DRX file, create one of more PSRFITS file(s).
 """
 
-# Python2 compatibility
-from __future__ import print_function, division
-try:
-    input = raw_input
-except NameError:
-    pass
-    
 import os
 import sys
 import time
@@ -25,11 +18,11 @@ from collections import deque
 
 import psrfits_utils.psrfits_utils as pfu
 
-from lsl.reader.ldp import DRXFile
+from lsl.reader.ldp import DRXFile, DRX8File, LWADataFile
 from lsl.reader import errors
 import lsl.astro as astro
 import lsl.common.progress as progress
-from lsl.common.dp import fS
+from lsl.common.ndp import fS
 from lsl.statistics import kurtosis
 from lsl.misc.dedispersion import get_coherent_sample_size
 from lsl.misc import parser as aph
@@ -66,7 +59,7 @@ def reader(idf, chunkTime, outQueue, core=None, verbose=True):
     if core is not None:
         cstatus = BindToCore(core)
         if verbose:
-            print('Binding reader to core %i -> %s' % (core, cstatus))
+            print(f"Binding reader to core {core} -> {cstatus}")
             
     try:
         while True:
@@ -108,7 +101,7 @@ def main(args):
     if args.source is not None:
         if args.ra is None or args.dec is None:
             tempRA, tempDec, tempService = resolveTarget('PSR '+args.source)
-            print("%s resolved to %s, %s using '%s'" % (args.source, tempRA, tempDec, tempService))
+            print(f"{args.source} resolved to {tempRA}, {tempDec} using '{tempService}'")
             out = input('=> Accept? [Y/n] ')
             if out == 'n' or out == 'N':
                 sys.exit()
@@ -135,19 +128,20 @@ def main(args):
     DM = float(args.DM)
     
     # Open
-    idf = DRXFile(args.filename)
-    
+    idf = LWADataFile(args.filename)
+    if not isinstance(idf, (DRXFile, DRX8File)):
+        raise RuntimeError(f"Expected a DRX or DRX8 file, not {idf}")
+        
+    # Offset, if needed
+    o = 0
+    if args.skip != 0.0:
+        o = idf.offset(args.skip)
+        
     # Load in basic information about the data
     nFramesFile = idf.get_info('nframe')
     srate = idf.get_info('sample_rate')
     beampols = idf.get_info('nbeampol')
     tunepol = beampols
-    
-    # Offset, if needed
-    o = 0
-    if args.skip != 0.0:
-        o = idf.offset(args.skip)
-    nFramesFile -= int(o*srate/4096)*tunepol
     
     ## Date
     beginDate = idf.get_info('start_time')
@@ -156,7 +150,7 @@ def main(args):
     mjd_day = int(mjd)
     mjd_sec = (mjd-mjd_day)*86400
     if args.output is None:
-        args.output = "drx_%05d_%s" % (mjd_day, args.source.replace(' ', ''))
+        args.output = f"drx_{mjd_day:05d}_{args.source.replace(' ', '')}"
         
     ## Tuning frequencies
     central_freq1 = idf.get_info('freq1')
@@ -169,17 +163,17 @@ def main(args):
     spectraFreq2 = numpy.fft.fftshift( numpy.fft.fftfreq(LFFT, d=1.0/srate) ) + central_freq2
     
     # File summary
-    print("Input Filename: %s" % args.filename)
-    print("Date of First Frame: %s (MJD=%f)" % (str(beginDate),mjd))
-    print("Tune/Pols: %i" % tunepol)
-    print("Tunings: %.1f Hz, %.1f Hz" % (central_freq1, central_freq2))
-    print("Sample Rate: %i Hz" % srate)
-    print("Sample Time: %f s" % (LFFT/srate,))
-    print("Sub-block Time: %f s" % (LFFT/srate*nsblk,))
-    print("Frames: %i (%.3f s)" % (nFramesFile, 4096.0*nFramesFile / srate / tunepol))
+    print(f"Input Filename: {args.filename}")
+    print(f"Date of First Frame: {str(beginDate)} (MJD={mjd:f})")
+    print(f"Tune/Pols: {tunepol}")
+    print(f"Tunings: {central_freq1:.1f} Hz, {central_freq2:.1f} Hz")
+    print(f"Sample Rate: {srate} Hz")
+    print(f"Sample Time: {LFFT / srate:f} s")
+    print(f"Sub-block Time: {LFFT / srate * nsblk:f} s")
+    print(f"Frames: {nFramesFile} ({4096.0*nFramesFile / srate / tunepol:.3f} s)")
     print("---")
-    print("Using FFTW Wisdom? %s" % useWisdom)
-    print("DM: %.4f pc / cm^3" % DM)
+    print(f"Using FFTW Wisdom? {useWisdom}")
+    print(f"DM: {DM:.4f} pc / cm^3")
     print("Samples Needed: %i, %i to %i, %i" % (get_coherent_sample_size(central_freq1-srate/2, 1.0*srate/LFFT, DM), get_coherent_sample_size(central_freq2-srate/2, 1.0*srate/LFFT, DM), get_coherent_sample_size(central_freq1+srate/2, 1.0*srate/LFFT, DM), get_coherent_sample_size(central_freq2+srate/2, 1.0*srate/LFFT, DM)))
     
     # Create the output PSRFITS file(s)
@@ -213,7 +207,7 @@ def main(args):
         raise RuntimeError("Too few samples for coherent dedispersion.  Considering increasing the number of channels.")
         
     # Adjust the time for the padding used for coherent dedispersion
-    print("MJD shifted by %.3f ms to account for padding" %  (nsblk*LFFT/srate*1000.0,))
+    print(f"MJD shifted by {nsblk * LFFT / srate * 1000.0:.3f} ms to account for padding")
     beginDate = idf.get_info('start_time') + nsblk*LFFT/srate
     beginTime = beginDate.datetime
     mjd = beginDate.mjd
@@ -221,7 +215,7 @@ def main(args):
     for t in range(1, 2+1):
         ## Basic structure and bounds
         pfo = pfu.psrfits()
-        pfo.basefilename = "%s_b%it%i" % (args.output, beam, t)
+        pfo.basefilename = f"{args.output}_b{beam}t{t}"
         pfo.filenum = 0
         pfo.tot_rows = pfo.N = pfo.T = pfo.status = pfo.multifile = 0
         pfo.rows_per_file = 32768
@@ -249,14 +243,18 @@ def main(args):
         pfo.hdr.obs_mode = "SEARCH"
         pfo.hdr.telescope = "LWA"
         pfo.hdr.frontend = "LWA"
-        pfo.hdr.backend = "DRX"
+        pfo.hdr.backend = "DRX" if isinstance(idf, DRXFile) else "DRX8"
         pfo.hdr.project_id = "Pulsar"
         pfo.hdr.ra_str = args.ra
         pfo.hdr.dec_str = args.dec
         pfo.hdr.poln_type = "LIN" if not args.circular else "CIRC"
         pfo.hdr.poln_order = polNames
         pfo.hdr.date_obs = str(beginTime.strftime("%Y-%m-%dT%H:%M:%S"))     
-        pfo.hdr.MJD_epoch = pfu.get_ld(mjd)
+        try:
+            pfu.set_MJD_epoch(pfo, *beginDate.pulsar_mjd)
+        except AttributeError:
+            # Older psrfits_utils without set_MJD_epoch
+            pfo.hdr.MJD_epoch = pfu.get_ld(mjd)
         
         ## Coherent dedispersion information
         pfo.hdr.chan_dm = DM
@@ -315,7 +313,7 @@ def main(args):
     
     # Go!
     rdr = threading.Thread(target=reader, args=(idf, chunkTime, readerQ), kwargs={'core':0})
-    rdr.setDaemon(True)
+    rdr.daemon = True
     rdr.start()
     
     # Unpack - Previous data
@@ -336,7 +334,7 @@ def main(args):
         
         ## FFT
         try:
-            rawSpectraNext = PulsarEngineRaw(rawdata, LFFT, rawSpectraNext)
+            rawSpectraNext = PulsarEngineRaw(rawdata, LFFT, rawSpectraNext)     # pylint: disable=used-before-assignment
         except NameError:
             rawSpectraNext = PulsarEngineRaw(rawdata, LFFT)
             
@@ -353,7 +351,7 @@ def main(args):
                                                    1.0*srate/LFFT, DM, 
                                                    rawSpectraPrev, 
                                                    rawSpectraNext, 
-                                                   rawSpectraDedispersed)
+                                                   rawSpectraDedispersed)       # pylint: disable=used-before-assignment
         except NameError:
             rawSpectraDedispersed = MultiChannelCD(rawSpectra, spectraFreq1, spectraFreq2,
                                                    1.0*srate/LFFT, DM, 
@@ -366,13 +364,13 @@ def main(args):
         
         ## Detect power
         try:
-            redData = reduceEngine(rawSpectraDedispersed, redData)
+            redData = reduceEngine(rawSpectraDedispersed, redData)      # pylint: disable=used-before-assignment
         except NameError:
             redData = reduceEngine(rawSpectraDedispersed)
             
         ## Optimal data scaling
         try:
-            bzero, bscale, bdata = OptimizeDataLevels(redData, LFFT, bzero, bscale, bdata)
+            bzero, bscale, bdata = OptimizeDataLevels(redData, LFFT, bzero, bscale, bdata)      # pylint: disable=used-before-assignment
         except NameError:
             bzero, bscale, bdata = OptimizeDataLevels(redData, LFFT)
             

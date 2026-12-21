@@ -11,7 +11,7 @@ jobs:
       should_skip: ${{ steps.skip_check.outputs.should_skip }}
     steps:
       - id: skip_check
-        uses: fkirc/skip-duplicate-actions@v3.4.1
+        uses: fkirc/skip-duplicate-actions@v5
         with:
           concurrent_skipping: 'same_content'
           paths_ignore: '["README.md"]'
@@ -24,21 +24,22 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
-        python-version: ['2.7', '3.6', '3.8']
+        python-version: ['3.8', '3.10', '3.12']
       fail-fast: false
     steps:
         - name: "Software Install - Ubuntu"
           if: ${{ matrix.os == 'ubuntu-latest' }}
           run: |
+            sudo apt-get -q update
             sudo apt-get install -y \
               build-essential \
               ca-certificates \
-              curl \
               git \
               gzip \
               libcfitsio-dev \
               libfftw3-dev \
               libgdbm-dev \
+              libgsl-dev \
               libgtk-3-dev \
               libhdf5-dev \
               pkg-config \
@@ -52,17 +53,20 @@ jobs:
               automake \
               cfitsio \
               fftw \
+              gsl \
               hdf5 \
+              libtool \
               pkg-config \
               swig
-        - uses: actions/setup-python@v2
+        - uses: actions/setup-python@v5.0.0
           with:
             python-version: ${{ matrix.python-version }}
         - uses: actions/checkout@v2
         - name: "Software Install - Python"
           run: |
             pip install numpy
-            pip install -r requirements.txt
+            pip install attrdict
+            CFLAGS=`pkg-config --cflags cfitsio` LDFLAGS=`pkg-config --libs cfitsio` pip install -r requirements.txt
             pip install pylint
         - name: Build
           run: make
@@ -71,12 +75,11 @@ jobs:
             git clone https://github.com/lwa-project/psrfits_utils.git
             cd psrfits_utils
             ./prepare
-            ./configure
+            CFLAGS=`pkg-config --cflags cfitsio` LDFLAGS=`pkg-config --libs cfitsio` ./configure
             make all
             cp ./.libs/*[sd][oy]* ./
             sudo make install
         - name: Test
-          continue-on-error: ${{ matrix.python-version == '2.7' }}
           run: |
             cd tests
             python -m unittest discover

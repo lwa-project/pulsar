@@ -1,5 +1,7 @@
 #include "Python.h"
 #include <cmath>
+#include <cstdint>
+#include <algorithm>
 
 #ifdef _OPENMP
 	#include <omp.h>
@@ -15,14 +17,17 @@
 #include "numpy/arrayobject.h"
 #include "numpy/npy_math.h"
 
-#include "psr.h"
+#include "psr.hpp"
 
+#ifndef QUANTIZE_TILE_SIZE
+	#define QUANTIZE_TILE_SIZE 64
+#endif
 
 template<uint8_t D>
 PyObject *OptimizeDataLevels(PyObject *self, PyObject *args, PyObject *kwds) {
 	PyObject *spectra, *bzero=NULL, *bscale=NULL, *bdata=NULL, *output;
 	PyArrayObject *data=NULL, *zeroF=NULL, *scaleF=NULL, *dataF=NULL;
-	long ij, i, j, k, nStand, nSamps, nFFT;
+	long t, i, j0, j1, j, k, nStand, nSamps, nFFT, nTileChan;
 	int nChan = 64;
 	
 	char const* kwlist[] = {"spectra", "nChan", "bzero", "bscale", "bdata", NULL};
@@ -72,7 +77,7 @@ PyObject *OptimizeDataLevels(PyObject *self, PyObject *args, PyObject *kwds) {
 	dims[0] = (npy_intp) nStand;
 	dims[1] = (npy_intp) nChan;
 	if( bscale != NULL && bscale != Py_None ) {
-		scaleF = (PyArrayObject*) PyArray_ContiguousFromObject(bzero, NPY_FLOAT32, 2, 2);
+		scaleF = (PyArrayObject*) PyArray_ContiguousFromObject(bscale, NPY_FLOAT32, 2, 2);
 		if(scaleF == NULL) {
 			PyErr_Format(PyExc_RuntimeError, "Cannot cast output bscale array to 2-D float32");
 			goto fail;
@@ -121,7 +126,7 @@ PyObject *OptimizeDataLevels(PyObject *self, PyObject *args, PyObject *kwds) {
 	
 	// Go!
 	long secStart;
-	float tempMin, tempMax, tempV;
+	float tempMin[QUANTIZE_TILE_SIZE], tempMax[QUANTIZE_TILE_SIZE], tempV;
 	float *a, *b, *c;
 	uint8_t *d;
 	a = (float *) PyArray_DATA(data);
@@ -129,40 +134,51 @@ PyObject *OptimizeDataLevels(PyObject *self, PyObject *args, PyObject *kwds) {
 	c = (float *) PyArray_DATA(scaleF);
 	d = (uint8_t *) PyArray_DATA(dataF);
 	
+	nTileChan = (nChan + QUANTIZE_TILE_SIZE - 1) / QUANTIZE_TILE_SIZE;
+	
 	#ifdef _OPENMP
-		#pragma omp parallel default(shared) private(secStart, i, j, k, tempV, tempMin, tempMax)
+		#pragma omp parallel default(shared) private(secStart, i, j0, j1, j, k, tempV, tempMin, tempMax)
 	#endif
 	{
 		#ifdef _OPENMP
 			#pragma omp for schedule(OMP_SCHEDULER)
 		#endif
-		for(ij=0; ij<nStand*nChan; ij++) {
-			i = ij / nChan;
-			j = ij % nChan;
+		for(t=0; t<nStand*nTileChan; t++) {
+			i = t / nTileChan;
+			j0 = (t % nTileChan) * QUANTIZE_TILE_SIZE;
+			j1 = std::min(j0 + QUANTIZE_TILE_SIZE, (long) nChan);
 			
-			secStart = nSamps*i + j;
+			secStart = nSamps*i;
 			
 			k = 0;
-			tempMin = *(a + secStart + nChan*k);
-			tempMax = *(a + secStart + nChan*k);
+			for(j=j0; j<j1; j++) {
+				tempMin[j-j0] = *(a + secStart + nChan*k + j);
+				tempMax[j-j0] = *(a + secStart + nChan*k + j);
+			}
 			
 			for(k=1; k<nFFT; k++) {
-				if( *(a + secStart + nChan*k) < tempMin ) {
-					tempMin = *(a + secStart + nChan*k);
-				} else if( *(a + secStart + nChan*k) > tempMax ) {
-					tempMax = *(a + secStart + nChan*k);
+				for(j=j0; j<j1; j++) {
+					if( *(a + secStart + nChan*k + j) < tempMin[j-j0] ) {
+						tempMin[j-j0] = *(a + secStart + nChan*k + j);
+					} else if( *(a + secStart + nChan*k + j) > tempMax[j-j0] ) {
+						tempMax[j-j0] = *(a + secStart + nChan*k + j);
+					}
 				}
 			}
 			
-			*(b + i*nChan + j) = tempMin;
-			*(c + i*nChan + j) = (tempMax - tempMin) / (float) ((1<<D) - 1);
+			for(j=j0; j<j1; j++) {
+				*(b + i*nChan + j) = tempMin[j-j0];
+				*(c + i*nChan + j) = (tempMax[j-j0] - tempMin[j-j0]) / (float) ((1<<D) - 1);
+			}
 			
 			for(k=0; k<nFFT; k++) {
-				tempV  = *(a + secStart + nChan*k) - tempMin;
-				tempV /= *(c + i*nChan + j);
-				tempV  = round(tempV);
+				for(j=j0; j<j1; j++) {
+					tempV  = *(a + secStart + nChan*k + j) - tempMin[j-j0];
+					tempV /= *(c + i*nChan + j);
+					tempV  = round(tempV);
 				
-				*(d + secStart + nChan*k) = ((uint8_t) tempV) & ((1<<D) - 1);
+					*(d + secStart + nChan*k + j) = ((uint8_t) tempV) & ((1<<D) - 1);
+				}
 			}
 		}
 	}

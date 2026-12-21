@@ -1,16 +1,9 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 """
 Given a DR spectrometer file, create one of more PSRFITS file(s).
 """
 
-# Python2 compatibility
-from __future__ import print_function, division
-try:
-    input = raw_input
-except NameError:
-    pass
-    
 import os
 import sys
 import numpy
@@ -51,7 +44,7 @@ def main(args):
     if args.source is not None:
         if args.ra is None or args.dec is None:
             tempRA, tempDec, tempService = resolveTarget('PSR '+args.source)
-            print("%s resolved to %s, %s using '%s'" % (args.source, tempRA, tempDec, tempService))
+            print(f"{args.source} resolved to {tempRA}, {tempDec} using '{tempService}'")
             out = input('=> Accept? [Y/n] ')
             if out == 'n' or out == 'N':
                 sys.exit()
@@ -71,10 +64,15 @@ def main(args):
     
     # Open
     idf = DRSpecFile(args.filename)
+    
+    # Offset, if needed
+    o = 0
+    if args.skip != 0.0:
+        o = idf.offset(args.skip)
+        
+    # Load in basic information about the data
     nFramesFile = idf.get_info('nframe')
     LFFT = idf.get_info('LFFT')
-    
-    # Load in basic information about the data
     srate = idf.get_info('sample_rate')
     beam = idf.get_info('beam')
     central_freq1 = idf.get_info('freq1')
@@ -82,12 +80,6 @@ def main(args):
     data_products = idf.get_info('data_products')
     isLinear = ('XX' in data_products) or ('YY' in data_products)
     tInt = idf.get_info('tint')
-    
-    # Offset, if needed
-    o = 0
-    if args.skip != 0.0:
-       o = idf.offset(args.skip)
-    nFramesFile -= int(round(o/tInt))
     
     # Sub-integration block size
     nsblk = args.nsblk
@@ -99,20 +91,20 @@ def main(args):
     mjd_day = int(mjd)
     mjd_sec = (mjd-mjd_day)*86400
     if args.output is None:
-        args.output = "drx_%05d_%s" % (mjd_day, args.source.replace(' ', ''))
+        args.output = f"drx_{mjd_day:05d}_{args.source.replace(' ', '')}"
         
     # File summary
-    print("Input Filename: %s" % args.filename)
-    print("Date of First Frame: %s (MJD=%f)" % (str(beginDate),mjd))
-    print("Beam: %i" % beam)
-    print("Tunings: %.1f Hz, %.1f Hz" % (central_freq1, central_freq2))
-    print("Sample Rate: %i Hz" % srate)
-    print("Sample Time: %f s" % tInt)
-    print("Sub-block Time: %f s" % (tInt*nsblk,))
-    print("Data Products: %s" % ','.join(data_products))
-    print("Frames: %i (%.3f s)" % (nFramesFile, tInt*nFramesFile))
+    print(f"Input Filename: {args.filename}")
+    print(f"Date of First Frame: {str(beginDate)} (MJD={mjd:f})")
+    print(f"Beam: {beam}")
+    print(f"Tunings: {central_freq1:.1f} Hz, {central_freq2:.1f} Hz")
+    print(f"Sample Rate: {srate} Hz")
+    print(f"Sample Time: {tInt:f} s")
+    print(f"Sub-block Time: {tInt * nsblk:f} s")
+    print(f"Data Products: {','.join(data_products)}")
+    print(f"Frames: {nFramesFile} ({tInt*nFramesFile:.3f} s)")
     print("---")
-    print("Offset: %.3f s (%.0f frames)" % (o, o/tInt))
+    print(f"Offset: {o:.3f} s ({o / tInt:.0f} frames)")
     print("---")
     
     # Create the output PSRFITS file(s)
@@ -141,7 +133,7 @@ def main(args):
     for t in range(1, 2+1):
         ## Basic structure and bounds
         pfo = pfu.psrfits()
-        pfo.basefilename = "%s_b%it%i" % (args.output, beam, t)
+        pfo.basefilename = f"{args.output}_b{beam}t{t}"
         pfo.filenum = 0
         pfo.tot_rows = pfo.N = pfo.T = pfo.status = pfo.multifile = 0
         pfo.rows_per_file = 32768
@@ -176,7 +168,11 @@ def main(args):
         pfo.hdr.poln_type = "LIN"
         pfo.hdr.poln_order = polNames
         pfo.hdr.date_obs = str(beginTime.strftime("%Y-%m-%dT%H:%M:%S"))     
-        pfo.hdr.MJD_epoch = pfu.get_ld(mjd)
+        try:
+            pfu.set_MJD_epoch(pfo, *beginDate.pulsar_mjd)
+        except AttributeError:
+            # Older psrfits_utils without set_MJD_epoch
+            pfo.hdr.MJD_epoch = pfu.get_ld(mjd)
         
         ## Setup the subintegration structure
         pfo.sub.tsubint = pfo.hdr.dt*pfo.hdr.nsblk

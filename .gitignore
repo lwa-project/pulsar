@@ -1,6 +1,13 @@
 # Data files
 *.fits
 *.hdf5
+*.drxi
+
+# Results files
+*.pfd
+*.pfd.bestprof
+*.pfd.png
+*.pfd.ps
 
 # Cache files
 _data.py

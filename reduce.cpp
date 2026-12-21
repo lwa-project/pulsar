@@ -1,6 +1,7 @@
 #include "Python.h"
 #include <cmath>
 #include <complex>
+#include <algorithm>
 #include <fftw3.h>
 
 #ifdef _OPENMP
@@ -17,7 +18,11 @@
 #include "numpy/arrayobject.h"
 #include "numpy/npy_math.h"
 
-#include "psr.h"
+#include "psr.hpp"
+
+#ifndef REDUCE_TILE_SIZE
+	#define REDUCE_TILE_SIZE 16
+#endif
 
 
 void Linear(long nStand,
@@ -93,23 +98,31 @@ void reduce_engine(long nStand,
 									 float* reduced) {
   // Setup
 	long nSamps = nChan*nFFT;
-	int jk, j, k;
+	long t, j0, j1, k0, k1, j, k;
 	
 	Py_BEGIN_ALLOW_THREADS
 	
+	long nTileChan = (nChan + REDUCE_TILE_SIZE - 1) / REDUCE_TILE_SIZE;
+	long nTileFFT = (nFFT + REDUCE_TILE_SIZE - 1) / REDUCE_TILE_SIZE;
+	
 	// Go!
 	#ifdef _OPENMP
-		#pragma omp parallel default(shared) private(j)
+		#pragma omp parallel default(shared) private(j0,k0,j1,k1,j,k)
 	#endif
 	{
 		#ifdef _OPENMP
 			#pragma omp for schedule(OMP_SCHEDULER)
 		#endif
-		for(jk=0; jk<nSamps; jk++) {
-			j = jk / nFFT;
-			k = jk % nFFT;
-		  
-			R(nStand, nSamps, (data+nFFT*j+k), (data+nSamps+nFFT*j+k), (reduced+nChan*k+j));
+		for(t=0; t<nTileChan*nTileFFT; t++) {
+			j0 = (t / nTileFFT) * REDUCE_TILE_SIZE;
+			k0 = (t % nTileFFT) * REDUCE_TILE_SIZE;
+			j1 = std::min(j0 + REDUCE_TILE_SIZE, nChan);
+			k1 = std::min(k0 + REDUCE_TILE_SIZE, nFFT);
+			for(k=k0; k<k1; k++) {
+				for(j=j0; j<j1; j++) {
+					R(nStand, nSamps, (data+nFFT*j+k), (data+nSamps+nFFT*j+k), (reduced+nChan*k+j));
+				}
+			}
 		}
 	}
 	
@@ -161,7 +174,7 @@ PyObject *CombineToIntensity(PyObject *self, PyObject *args, PyObject *kwds) {
 			goto fail;
 		}
 	} else {
-		dataF = (PyArrayObject*) PyArray_ZEROS(2, dims, NPY_FLOAT32, 0);
+		dataF = (PyArrayObject*) PyArray_EMPTY(2, dims, NPY_FLOAT32, 0);
 		if(dataF == NULL) {
 			PyErr_Format(PyExc_MemoryError, "Cannot create output array");
 			goto fail;
@@ -169,7 +182,7 @@ PyObject *CombineToIntensity(PyObject *self, PyObject *args, PyObject *kwds) {
 	}
 	
 	reduce_engine<Intensity>(nStand, nChan, nFFT,
-		                       (Complex32*) PyArray_DATA(data),
+		                       (Complex32 const*) PyArray_DATA(data),
 													 (float*) PyArray_DATA(dataF));
 	
 	signalsF = Py_BuildValue("O", PyArray_Return(dataF));
@@ -242,7 +255,7 @@ PyObject *CombineToLinear(PyObject *self, PyObject *args, PyObject *kwds) {
 			goto fail;
 		}
 	} else {
-		dataF = (PyArrayObject*) PyArray_ZEROS(2, dims, NPY_FLOAT32, 0);
+		dataF = (PyArrayObject*) PyArray_EMPTY(2, dims, NPY_FLOAT32, 0);
 		if(dataF == NULL) {
 			PyErr_Format(PyExc_MemoryError, "Cannot create output array");
 			goto fail;
@@ -250,7 +263,7 @@ PyObject *CombineToLinear(PyObject *self, PyObject *args, PyObject *kwds) {
 	}
 	
 	reduce_engine<Linear>(nStand, nChan, nFFT,
-		                    (Complex32*) PyArray_DATA(data),
+		                    (Complex32 const*) PyArray_DATA(data),
 												(float*) PyArray_DATA(dataF));
 	
 	signalsF = Py_BuildValue("O", PyArray_Return(dataF));
@@ -323,7 +336,7 @@ PyObject *CombineToCircular(PyObject *self, PyObject *args, PyObject *kwds) {
 			goto fail;
 		}
 	} else {
-		dataF = (PyArrayObject*) PyArray_ZEROS(2, dims, NPY_FLOAT32, 0);
+		dataF = (PyArrayObject*) PyArray_EMPTY(2, dims, NPY_FLOAT32, 0);
 		if(dataF == NULL) {
 			PyErr_Format(PyExc_MemoryError, "Cannot create output array");
 			goto fail;
@@ -331,7 +344,7 @@ PyObject *CombineToCircular(PyObject *self, PyObject *args, PyObject *kwds) {
 	}
 	
 	reduce_engine<Circular>(nStand, nChan, nFFT,
-		                      (Complex32*) PyArray_DATA(data),
+		                      (Complex32 const*) PyArray_DATA(data),
 													(float*) PyArray_DATA(dataF));
 	
 	signalsF = Py_BuildValue("O", PyArray_Return(dataF));
@@ -404,7 +417,7 @@ PyObject *CombineToStokes(PyObject *self, PyObject *args, PyObject *kwds) {
 			goto fail;
 		}
 	} else {
-		dataF = (PyArrayObject*) PyArray_ZEROS(2, dims, NPY_FLOAT32, 0);
+		dataF = (PyArrayObject*) PyArray_EMPTY(2, dims, NPY_FLOAT32, 0);
 		if(dataF == NULL) {
 			PyErr_Format(PyExc_MemoryError, "Cannot create output array");
 			goto fail;
@@ -412,7 +425,7 @@ PyObject *CombineToStokes(PyObject *self, PyObject *args, PyObject *kwds) {
 	}
 	
 	reduce_engine<Stokes>(nStand, nChan, nFFT,
-		                    (Complex32*) PyArray_DATA(data),
+		                    (Complex32 const*) PyArray_DATA(data),
 											  (float*) PyArray_DATA(dataF));
 	
 	signalsF = Py_BuildValue("O", PyArray_Return(dataF));
